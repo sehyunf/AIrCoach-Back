@@ -35,3 +35,38 @@ out/
 
 ### VS Code ###
 .vscode/
+
+### OS & Temp ###
+.DS_Store
+Thumbs.db
+*.log
+logs/
+*.tmp
+*.bak
+*.swp
+
+### Security, Secrets & Configs ###
+# YAML / Properties (DB 비밀번호, 공공데이터 인증키, AI API 키 유출 방지)
+*.yml
+*.yaml
+!src/main/resources/application-example.yml
+application-local.properties
+application-dev.properties
+application-prod.properties
+
+# Environment Variables
+.env
+.env.*
+!.env.example
+
+# Keys, Certificates & Keystores
+*.pem
+*.key
+*.crt
+*.cer
+*.p12
+*.pfx
+*.jks
+*.keystore
+*secret*
+*credential*
