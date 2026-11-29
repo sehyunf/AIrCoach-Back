@@ -70,3 +70,6 @@ application-prod.properties
 *.keystore
 *secret*
 *credential*
+
+agy.exe
+GEMINI.md
