@@ -4,6 +4,7 @@ import com.app.aircoachback.dto.AirQualityResponse;
 import com.app.aircoachback.dto.CoachingRequest;
 import com.app.aircoachback.dto.CoachingResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
@@ -13,6 +14,8 @@ import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,7 +40,21 @@ public class CoachingService {
     private final String aiBaseUrl;
     private final String aiApiKey;
     private final String aiModel;
+    private final String aiFallbackModel;
 
+    public CoachingService(
+            AirQualityService airQualityService,
+            UserService userService,
+            RestClient restClient,
+            ObjectMapper objectMapper,
+            String aiBaseUrl,
+            String aiApiKey,
+            String aiModel
+    ) {
+        this(airQualityService, userService, restClient, objectMapper, aiBaseUrl, aiApiKey, aiModel, "");
+    }
+
+    @Autowired
     public CoachingService(
             AirQualityService airQualityService,
             UserService userService,
@@ -45,15 +62,17 @@ public class CoachingService {
             ObjectMapper objectMapper,
             @Value("${external.ai.base-url}") String aiBaseUrl,
             @Value("${external.ai.api-key}") String aiApiKey,
-            @Value("${external.ai.model}") String aiModel
+            @Value("${external.ai.model}") String aiModel,
+            @Value("${external.ai.fallback-model:}") String aiFallbackModel
     ) {
         this.airQualityService = airQualityService;
         this.userService = userService;
         this.restClient = restClient;
         this.objectMapper = objectMapper;
-        this.aiBaseUrl = aiBaseUrl;
-        this.aiApiKey = aiApiKey;
-        this.aiModel = aiModel;
+        this.aiBaseUrl = aiBaseUrl != null ? aiBaseUrl.trim() : "";
+        this.aiApiKey = aiApiKey != null ? aiApiKey.trim() : "";
+        this.aiModel = aiModel != null ? aiModel.trim() : "";
+        this.aiFallbackModel = aiFallbackModel != null ? aiFallbackModel.trim() : "";
     }
 
     /**
@@ -107,8 +126,42 @@ public class CoachingService {
                 ? aiBaseUrl + "chat/completions"
                 : aiBaseUrl + "/chat/completions";
 
+        String userPrompt = buildUserPrompt(request, sensitivityGroup, airQuality, airQualitySummary);
+        List<String> candidateModels = resolveCandidateModels();
+        Exception lastException = null;
+
+        for (String model : candidateModels) {
+            try {
+                String rawResponse = executeAiCompletion(endpoint, model, userPrompt);
+                return parseAiDiagnosis(rawResponse, fallbackRecommendation, request.activityType(), airQualitySummary);
+            } catch (Exception ex) {
+                lastException = ex;
+                log.warn("생성형 AI 호출 실패 (model={}): {}", model, describeError(ex));
+            }
+        }
+
+        log.warn("생성형 AI 호출 실패로 규칙 기반 진단을 반환합니다: {}",
+                lastException != null ? describeError(lastException) : "사용 가능한 AI 모델이 설정되지 않았습니다.");
+        return new AiDiagnosisResult(
+                fallbackRecommendation,
+                buildFallbackFeedback(fallbackRecommendation, request.activityType(), airQualitySummary)
+        );
+    }
+
+    private List<String> resolveCandidateModels() {
+        List<String> models = new ArrayList<>(2);
+        if (StringUtils.hasText(aiModel)) {
+            models.add(aiModel);
+        }
+        if (StringUtils.hasText(aiFallbackModel) && !aiFallbackModel.equals(aiModel)) {
+            models.add(aiFallbackModel);
+        }
+        return models;
+    }
+
+    private String executeAiCompletion(String endpoint, String model, String userPrompt) {
         Map<String, Object> payload = Map.of(
-                "model", aiModel,
+                "model", model,
                 "temperature", 0.3,
                 "messages", List.of(
                         Map.of(
@@ -121,28 +174,32 @@ public class CoachingService {
                         ),
                         Map.of(
                                 "role", "user",
-                                "content", buildUserPrompt(request, sensitivityGroup, airQuality, airQualitySummary)
+                                "content", userPrompt
                         )
                 )
         );
 
-        try {
-            String rawResponse = restClient.post()
-                    .uri(endpoint)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .header("Authorization", "Bearer " + aiApiKey)
-                    .body(payload)
-                    .retrieve()
-                    .body(String.class);
+        byte[] rawBytes = restClient.post()
+                .uri(endpoint)
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.APPLICATION_JSON)
+                .header("Authorization", "Bearer " + aiApiKey)
+                .body(payload)
+                .retrieve()
+                .body(byte[].class);
 
-            return parseAiDiagnosis(rawResponse, fallbackRecommendation, request.activityType(), airQualitySummary);
-        } catch (Exception ex) {
-            log.warn("생성형 AI 호출 실패로 규칙 기반 진단을 반환합니다: {}", ex.getMessage());
-            return new AiDiagnosisResult(
-                    fallbackRecommendation,
-                    buildFallbackFeedback(fallbackRecommendation, request.activityType(), airQualitySummary)
-            );
+        return rawBytes != null ? new String(rawBytes, StandardCharsets.UTF_8) : "";
+    }
+
+    private String describeError(Throwable ex) {
+        Throwable root = ex;
+        while (root.getCause() != null && root.getCause() != root) {
+            root = root.getCause();
         }
+        if (root != ex) {
+            return String.format("%s (원인: %s: %s)", ex.getMessage(), root.getClass().getSimpleName(), root.getMessage());
+        }
+        return ex.getMessage();
     }
 
     private String buildUserPrompt(
@@ -218,8 +275,13 @@ public class CoachingService {
             int firstNewline = trimmed.indexOf('\n');
             int lastFence = trimmed.lastIndexOf("```");
             if (firstNewline > 0 && lastFence > firstNewline) {
-                return trimmed.substring(firstNewline + 1, lastFence).trim();
+                trimmed = trimmed.substring(firstNewline + 1, lastFence).trim();
             }
+        }
+        int firstBrace = trimmed.indexOf('{');
+        int lastBrace = trimmed.lastIndexOf('}');
+        if (firstBrace >= 0 && lastBrace > firstBrace) {
+            return trimmed.substring(firstBrace, lastBrace + 1).trim();
         }
         return trimmed;
     }

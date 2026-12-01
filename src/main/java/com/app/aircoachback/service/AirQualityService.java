@@ -9,11 +9,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
+import org.springframework.web.util.UriUtils;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
-import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -60,15 +61,14 @@ public class AirQualityService {
 
         URI uri = UriComponentsBuilder
                 .fromUriString(airQualityBaseUrl + "/getMsrstnAcctoRltmMesureDnsty")
-                .queryParam("serviceKey", resolveDecodingKey(airQualityServiceKey))
+                .queryParam("serviceKey", resolveEncodedServiceKey(airQualityServiceKey))
                 .queryParam("returnType", "json")
                 .queryParam("numOfRows", 1)
                 .queryParam("pageNo", 1)
-                .queryParam("stationName", stationName)
+                .queryParam("stationName", encodeQueryParam(stationName))
                 .queryParam("dataTerm", "DAILY")
                 .queryParam("ver", "1.3")
-                .build()
-                .encode(StandardCharsets.UTF_8)
+                .build(true)
                 .toUri();
 
         String rawResponse = executeGet(uri, "실시간 측정정보 조회");
@@ -95,12 +95,11 @@ public class AirQualityService {
     public List<NearbyStationResponse> getNearbyStations(double tmX, double tmY) {
         URI uri = UriComponentsBuilder
                 .fromUriString(stationLocationBaseUrl + "/getNearbyMsrstnList")
-                .queryParam("serviceKey", resolveDecodingKey(stationLocationServiceKey))
+                .queryParam("serviceKey", resolveEncodedServiceKey(stationLocationServiceKey))
                 .queryParam("returnType", "json")
                 .queryParam("tmX", tmX)
                 .queryParam("tmY", tmY)
-                .build()
-                .encode(StandardCharsets.UTF_8)
+                .build(true)
                 .toUri();
 
         String rawResponse = executeGet(uri, "근접 측정소 목록 조회");
@@ -159,16 +158,23 @@ public class AirQualityService {
     }
 
     /**
-     * Decoding 인증키 사용 시 이중 인코딩을 방지합니다.
-     * 이미 퍼센트 인코딩된 값이 들어온 경우에도 1회 디코딩 후 UriComponentsBuilder가 단일 인코딩하도록 정규화합니다.
+     * 에어코리아 인증키를 단일 퍼센트 인코딩 형태로 정규화합니다.
+     * UriComponentsBuilder.encode()는 RFC 3986 쿼리 허용 문자인 '+', '/'를 인코딩하지 않아
+     * 공공데이터포털에서 SERVICE_KEY_IS_NOT_REGISTERED_ERROR가 발생할 수 있으므로
+     * build(true)와 함께 명시적 단일 인코딩을 적용합니다.
      */
-    private String resolveDecodingKey(String rawKey) {
+    private String resolveEncodedServiceKey(String rawKey) {
         if (!StringUtils.hasText(rawKey)) {
             throw new IllegalStateException("에어코리아 API 인증키가 설정되지 않았습니다.");
         }
-        return rawKey.contains("%")
-                ? URLDecoder.decode(rawKey, StandardCharsets.UTF_8)
+        String decodedKey = rawKey.contains("%")
+                ? UriUtils.decode(rawKey, StandardCharsets.UTF_8)
                 : rawKey;
+        return encodeQueryParam(decodedKey);
+    }
+
+    private String encodeQueryParam(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     private String textOrNull(JsonNode node, String fieldName) {

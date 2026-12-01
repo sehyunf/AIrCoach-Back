@@ -27,8 +27,8 @@ public class RestClientConfig {
 
     @Bean(name = "aiRestClient")
     public RestClient aiRestClient(
-            @Value("${external.ai.connect-timeout-ms:5000}") long connectTimeoutMs,
-            @Value("${external.ai.read-timeout-ms:20000}") long readTimeoutMs
+            @Value("${external.ai.connect-timeout-ms:10000}") long connectTimeoutMs,
+            @Value("${external.ai.read-timeout-ms:60000}") long readTimeoutMs
     ) {
         return buildRestClient(
                 Duration.ofMillis(connectTimeoutMs),
